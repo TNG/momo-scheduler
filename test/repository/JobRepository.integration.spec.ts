@@ -1,6 +1,15 @@
 import { DateTime } from 'luxon';
+import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest';
 import { Connection } from '../../src/Connection.js';
 import { type ExecutionInfo, ExecutionStatus } from '../../src/index.js';
 import {
@@ -10,7 +19,11 @@ import {
 } from '../../src/job/Job.js';
 import type { CronSchedule } from '../../src/job/MomoJob.js';
 import type { JobEntity } from '../../src/repository/JobEntity.js';
-import type { JobRepository } from '../../src/repository/JobRepository.js';
+import {
+  JOB_NAME_INDEX,
+  JOBS_COLLECTION_NAME,
+  type JobRepository,
+} from '../../src/repository/JobRepository.js';
 
 describe('JobRepository', () => {
   const job = tryToIntervalJob({
@@ -83,7 +96,53 @@ describe('JobRepository', () => {
       ]);
     });
 
-    it('cleans up duplicate jobs but keeps latest job', async () => {
+    it('does not allow two jobs with the same name', async () => {
+      await jobRepository.save(jobDefinition);
+
+      await expect(jobRepository.save(jobDefinition)).rejects.toMatchObject({
+        code: 11000,
+      });
+    });
+
+    it('creates a single job when the same job is defined concurrently', async () => {
+      await Promise.all(
+        Array.from({ length: 10 }, async () => jobRepository.define(job)),
+      );
+
+      expect(await jobRepository.find({ name: job.name })).toHaveLength(1);
+    });
+  });
+
+  describe('createIndex', () => {
+    let mongoClient: MongoClient;
+
+    beforeAll(async () => {
+      mongoClient = await MongoClient.connect(mongo.getUri());
+    });
+
+    afterAll(async () => mongoClient.close());
+
+    async function restoreLegacyIndexes(): Promise<void> {
+      const collection = mongoClient.db().collection(JOBS_COLLECTION_NAME);
+      await collection.dropIndex(JOB_NAME_INDEX);
+      await collection.createIndex({ name: 1 }, { name: 'job_name_index' });
+    }
+
+    async function indexes(): Promise<{ name: string; unique?: boolean }[]> {
+      return mongoClient
+        .db()
+        .collection(JOBS_COLLECTION_NAME)
+        .listIndexes()
+        .toArray() as Promise<{ name: string; unique?: boolean }[]>;
+    }
+
+    afterEach(async () => {
+      await jobRepository.delete();
+      await jobRepository.createIndex();
+    });
+
+    it('migrates the legacy index and keeps only the latest of duplicate jobs', async () => {
+      await restoreLegacyIndexes();
       const latest = {
         ...jobDefinition,
         executionInfo: {
@@ -92,18 +151,43 @@ describe('JobRepository', () => {
       };
       await jobRepository.save(jobDefinition);
       await jobRepository.save(latest);
+      await jobRepository.save({ ...jobDefinition, name: 'other job' });
 
-      const newSchedule = { ...job.schedule, interval: 'two minutes' };
-      await jobRepository.define({ ...job, schedule: newSchedule });
+      await jobRepository.createIndex();
 
-      const actual = await jobRepository.find({ name: job.name });
-      expect(actual).toEqual([
-        {
-          ...latest,
-          schedule: newSchedule,
-          _id: expect.anything(),
-        },
+      expect(await jobRepository.find({ name: job.name })).toEqual([
+        { ...latest, _id: expect.anything() },
       ]);
+      expect(await jobRepository.find({ name: 'other job' })).toHaveLength(1);
+      const indexNames = (await indexes()).map(({ name }) => name);
+      expect(indexNames).toContain(JOB_NAME_INDEX);
+      expect(indexNames).not.toContain('job_name_index');
+      expect(
+        (await indexes()).find(({ name }) => name === JOB_NAME_INDEX)?.unique,
+      ).toBe(true);
+    });
+
+    it('keeps the first inserted of duplicate jobs that never finished', async () => {
+      await restoreLegacyIndexes();
+      const collection = mongoClient.db().collection(JOBS_COLLECTION_NAME);
+      const { insertedId: first } = await collection.insertOne({
+        ...jobDefinition,
+      });
+      await collection.insertOne({ ...jobDefinition });
+
+      await jobRepository.createIndex();
+
+      expect(await jobRepository.find({ name: job.name })).toEqual([
+        expect.objectContaining({ _id: first }),
+      ]);
+    });
+
+    it('can be called repeatedly', async () => {
+      await jobRepository.createIndex();
+      await jobRepository.createIndex();
+
+      const indexNames = (await indexes()).map(({ name }) => name);
+      expect(indexNames).toContain(JOB_NAME_INDEX);
     });
   });
 
