@@ -1,7 +1,7 @@
 import { ObjectId, type WithId } from 'mongodb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type DeepMockProxy, mockDeep } from 'vitest-mock-extended';
-import type { JobExecutor } from '../../src/executor/JobExecutor.js';
+import { JobExecutor } from '../../src/executor/JobExecutor.js';
 import { ExecutionStatus, MomoErrorType, momoError } from '../../src/index.js';
 import {
   type JobDefinition,
@@ -430,6 +430,76 @@ describe('JobScheduler', () => {
 
       await vi.advanceTimersByTimeAsync(1000);
       expect(jobExecutorMock.execute).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('executeOnce', () => {
+    it('returns failed and counts an unexpected error when the execution rejects', async () => {
+      const job = createIntervalJob();
+      const error = new Error('database unavailable');
+      jobExecutorMock.execute.mockRejectedValue(error);
+
+      const result = await jobScheduler.executeOnce();
+
+      expect(result).toEqual({ status: ExecutionStatus.failed });
+      expect(jobScheduler.getUnexpectedErrorCount()).toBe(1);
+      expect(errorFn).toHaveBeenCalledWith(
+        'an unexpected error occurred while executing job',
+        MomoErrorType.executeJob,
+        { name: job.name },
+        error,
+      );
+    });
+  });
+
+  describe('restart', () => {
+    it('keeps releasing running executions after the job was restarted', async () => {
+      const job = createIntervalJob({ maxRunning: 1 });
+      schedulesRepositoryMock.addExecution.mockResolvedValue({
+        added: true,
+        running: 1,
+      });
+      const handler = vi.fn();
+      jobScheduler = new JobScheduler(
+        job.name,
+        new JobExecutor(
+          handler,
+          schedulesRepositoryMock,
+          jobRepositoryMock,
+          loggerForTests(errorFn, debugFn),
+        ),
+        schedulesRepositoryMock,
+        jobRepositoryMock,
+        loggerForTests(errorFn, debugFn),
+      );
+
+      await jobScheduler.start();
+      await jobScheduler.stop();
+      await jobScheduler.start();
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(schedulesRepositoryMock.removeExecution).toHaveBeenCalledTimes(1);
+      expect(schedulesRepositoryMock.removeExecution).toHaveBeenCalledWith(
+        job.name,
+      );
+    });
+
+    it('does not restart the job after a timeout if it was stopped in the meantime', async () => {
+      createIntervalJob({ timeout: 100 });
+      jobExecutorMock.execute.mockRejectedValueOnce(new Error('Boom'));
+
+      await jobScheduler.start();
+      await vi.advanceTimersByTimeAsync(1050);
+      await jobScheduler.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(errorFn).not.toHaveBeenCalledWith(
+        'timeout reached, restarting job now',
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(jobScheduler.isStarted()).toBe(false);
     });
   });
 });

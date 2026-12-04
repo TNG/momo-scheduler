@@ -9,7 +9,10 @@ import type { JobRepository } from '../repository/JobRepository.js';
 import type { SchedulesRepository } from '../repository/SchedulesRepository.js';
 
 export class JobExecutor {
-  private stopped = false;
+  /**
+   * Incremented on every stop.
+   */
+  private generation = 0;
 
   constructor(
     private readonly handler: Handler,
@@ -19,13 +22,14 @@ export class JobExecutor {
   ) {}
 
   stop(): void {
-    this.stopped = true;
+    this.generation++;
   }
 
   async execute(
     jobEntity: JobEntity,
     parameters?: JobParameters,
   ): Promise<JobResult> {
+    const generation = this.generation;
     const { added, running } = await this.schedulesRepository.addExecution(
       jobEntity.name,
       jobEntity.maxRunning,
@@ -40,29 +44,32 @@ export class JobExecutor {
       };
     }
 
-    const { started, result } = await this.executeHandler(
-      jobEntity,
-      parameters,
-    );
+    try {
+      const { started, result } = await this.executeHandler(
+        jobEntity,
+        parameters,
+      );
 
-    await this.jobRepository.updateJob(jobEntity.name, {
-      executionInfo: {
-        lastStarted: started.toISO(),
-        lastFinished: DateTime.now().toISO(),
-        lastResult: result,
-      },
-    });
+      await this.jobRepository.updateJob(jobEntity.name, {
+        executionInfo: {
+          lastStarted: started.toISO(),
+          lastFinished: DateTime.now().toISO(),
+          lastResult: result,
+        },
+      });
 
-    this.logger.debug('finished job', {
-      name: jobEntity.name,
-      status: result.status,
-      stopped: this.stopped,
-    });
+      this.logger.debug('finished job', {
+        name: jobEntity.name,
+        status: result.status,
+        stopped: generation !== this.generation,
+      });
 
-    if (!this.stopped) {
-      await this.schedulesRepository.removeExecution(jobEntity.name);
+      return result;
+    } finally {
+      if (generation === this.generation) {
+        await this.schedulesRepository.removeExecution(jobEntity.name);
+      }
     }
-    return result;
   }
 
   private async executeHandler(
