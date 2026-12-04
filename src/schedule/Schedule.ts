@@ -53,7 +53,7 @@ export class Schedule extends LogEmitter {
    *
    * A job is identified by its name. If a job with the same name already exists, the job is stopped and updated.
    *
-   * If several jobs with the given name are found in the database, they are deleted and a new job is saved.
+   * Job names are unique in the database (enforced by a unique index).
    *
    * Run start() to schedule a defined job. If the scheduler was already started before a job was defined,
    * the scheduler has to be started again to pick up the change.
