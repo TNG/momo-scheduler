@@ -22,9 +22,11 @@ describe('SchedulePing', () => {
   let schedulesRepositoryMock: DeepMockProxy<SchedulesRepository>;
   let schedulePing: SchedulePing;
   let startAllJobs: Mock;
+  let stopAllJobs: Mock;
 
   beforeEach(() => {
     startAllJobs = vi.fn();
+    stopAllJobs = vi.fn();
     schedulesRepositoryMock = mockDeep<SchedulesRepository>();
     error = vi.fn();
     schedulePing = new SchedulePing(
@@ -32,6 +34,7 @@ describe('SchedulePing', () => {
       { debug: vi.fn(), error },
       interval,
       startAllJobs,
+      stopAllJobs,
     );
   });
 
@@ -79,6 +82,7 @@ describe('SchedulePing', () => {
       { debug: vi.fn(), error },
       10,
       startAllJobs,
+      stopAllJobs,
       3,
       1,
     );
@@ -147,5 +151,122 @@ describe('SchedulePing', () => {
     await sleep(interval);
     expect(startAllJobs).toHaveBeenCalledTimes(1);
     expect(schedulesRepositoryMock.deleteOne).toHaveBeenCalledTimes(1);
+  });
+
+  describe('lifecycle', () => {
+    it('stops all jobs when this schedule loses its active state and restarts them when it becomes active again', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      await schedulePing.start();
+      expect(startAllJobs).toHaveBeenCalledTimes(1);
+
+      // another instance took over
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(false);
+      await sleep(1.1 * interval);
+      expect(stopAllJobs).toHaveBeenCalledTimes(1);
+
+      // still not active: jobs are not stopped again
+      await sleep(interval);
+      expect(stopAllJobs).toHaveBeenCalledTimes(1);
+
+      // the other instance died, this one takes over again
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      await sleep(interval);
+      expect(startAllJobs).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries starting jobs with the next ping if starting failed', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      startAllJobs.mockRejectedValueOnce(new Error('start failed'));
+
+      await schedulePing.start();
+      expect(startAllJobs).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledTimes(1);
+
+      await sleep(1.1 * interval);
+      expect(startAllJobs).toHaveBeenCalledTimes(2);
+
+      await sleep(interval);
+      expect(startAllJobs).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops jobs that were partially started when this schedule loses its active state', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      startAllJobs.mockRejectedValueOnce(new Error('start failed'));
+      await schedulePing.start();
+
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(false);
+      await sleep(1.1 * interval);
+
+      expect(stopAllJobs).toHaveBeenCalledTimes(1);
+    });
+
+    it('restarts all jobs when started again while running', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      await schedulePing.start();
+
+      await schedulePing.start();
+
+      expect(startAllJobs).toHaveBeenCalledTimes(2);
+    });
+
+    it('can be started again after it was stopped', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      await schedulePing.start();
+      await schedulePing.stop();
+      expect(stopAllJobs).toHaveBeenCalledTimes(1);
+
+      await schedulePing.start();
+      expect(startAllJobs).toHaveBeenCalledTimes(2);
+
+      await sleep(1.1 * interval);
+      expect(schedulesRepositoryMock.setActiveSchedule).toHaveBeenCalledTimes(
+        3,
+      );
+    });
+
+    it('waits for a running ping before stopping jobs and deleting the schedule', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(false);
+      await schedulePing.start();
+
+      let finishPing: (active: boolean) => void = () => undefined;
+      schedulesRepositoryMock.setActiveSchedule.mockImplementation(
+        async () =>
+          new Promise<boolean>((resolve) => {
+            finishPing = resolve;
+          }),
+      );
+      await sleep(1.1 * interval); // the ping is now waiting for the database
+
+      const stopped = schedulePing.stop();
+      await sleep(10);
+      expect(schedulesRepositoryMock.deleteOne).not.toHaveBeenCalled();
+
+      finishPing(true); // the ping makes this schedule active and starts the jobs
+      await stopped;
+
+      expect(startAllJobs).toHaveBeenCalledTimes(1);
+      expect(stopAllJobs).toHaveBeenCalledTimes(1);
+      expect(schedulesRepositoryMock.deleteOne).toHaveBeenCalledTimes(1);
+      expect(stopAllJobs.mock.invocationCallOrder[0]).toBeLessThan(
+        schedulesRepositoryMock.deleteOne.mock.invocationCallOrder[0] ?? 0,
+      );
+    });
+
+    it('does not restart manually stopped jobs when regaining the active state, until started again', async () => {
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      await schedulePing.start();
+      schedulePing.jobsStoppedManually();
+
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(false);
+      await sleep(1.1 * interval);
+      schedulesRepositoryMock.setActiveSchedule.mockResolvedValue(true);
+      await sleep(interval);
+
+      expect(stopAllJobs).not.toHaveBeenCalled();
+      expect(startAllJobs).toHaveBeenCalledTimes(1);
+
+      await schedulePing.start();
+      expect(startAllJobs).toHaveBeenCalledTimes(2);
+    });
   });
 });
