@@ -53,7 +53,10 @@ export class JobRepository extends Repository<JobEntity> {
   }
 
   private async keepLatest(name: string): Promise<void> {
-    const jobs = await this.find({ name });
+    const jobs = await this.collection
+      .find({ name })
+      .sort({ _id: 1 })
+      .toArray();
     const latest = findLatest(jobs);
     if (jobs.length < 2 || !latest) return;
 

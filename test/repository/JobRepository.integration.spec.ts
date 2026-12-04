@@ -167,6 +167,21 @@ describe('JobRepository', () => {
       ).toBe(true);
     });
 
+    it('keeps the first inserted of duplicate jobs that never finished', async () => {
+      await restoreLegacyIndexes();
+      const collection = mongoClient.db().collection(JOBS_COLLECTION_NAME);
+      const { insertedId: first } = await collection.insertOne({
+        ...jobDefinition,
+      });
+      await collection.insertOne({ ...jobDefinition });
+
+      await jobRepository.createIndex();
+
+      expect(await jobRepository.find({ name: job.name })).toEqual([
+        expect.objectContaining({ _id: first }),
+      ]);
+    });
+
     it('can be called repeatedly', async () => {
       await jobRepository.createIndex();
       await jobRepository.createIndex();
