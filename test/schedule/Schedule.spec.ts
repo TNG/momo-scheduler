@@ -134,6 +134,29 @@ describe('Schedule', () => {
       expect(momoJob.handler).toHaveBeenCalledTimes(1);
     });
 
+    it('passes parameters to a job run once after delay', async () => {
+      await mongoSchedule.define(momoJob);
+
+      jobRepositoryMock.findOne
+        .calledWith(matchObject({ name: momoJob.name }))
+        .mockResolvedValue(entityWithId);
+      schedulesRepositoryMock.addExecution
+        .calledWith(momoJob.name, 0)
+        .mockResolvedValue({
+          added: true,
+          running: 0,
+        });
+      const parameters = { foo: 'bar' };
+
+      const result = await mongoSchedule.run(momoJob.name, parameters, 10);
+
+      expect(result).toEqual({
+        status: ExecutionStatus.finished,
+        handlerResult: 'finished',
+      });
+      expect(momoJob.handler).toHaveBeenCalledWith(parameters);
+    });
+
     it('runs a "never" job once', async () => {
       await mongoSchedule.define({
         ...momoJob,
