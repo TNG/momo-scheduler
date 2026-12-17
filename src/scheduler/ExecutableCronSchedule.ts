@@ -33,9 +33,10 @@ export class ExecutableCronSchedule
   }: ExecutionParameters): NextExecutionTime {
     this.validateCronSchedule();
 
-    this.scheduledJob = new CronJob(this.cronSchedule, async () =>
-      callback(jobParameters),
-    );
+    this.scheduledJob = CronJob.from({
+      cronTime: this.cronSchedule,
+      onTick: async () => callback(jobParameters),
+    });
     try {
       this.scheduledJob.start();
     } catch (e) {
