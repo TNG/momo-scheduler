@@ -29,6 +29,7 @@ describe('JobExecutor', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    handler.mockReset();
 
     jobRepositoryMock = mockDeep<JobRepository>();
     schedulesRepositoryMock = mockDeep<SchedulesRepository>();
@@ -127,5 +128,47 @@ describe('JobExecutor', () => {
 
     expect(schedulesRepositoryMock.addExecution).toHaveBeenCalledTimes(1);
     expect(schedulesRepositoryMock.removeExecution).toHaveBeenCalledTimes(1);
+  });
+
+  describe('running executions counter', () => {
+    it('does not decrement the counter for an execution that was in flight when the executor was stopped', async () => {
+      let finishHandler: () => void = () => undefined;
+      handler.mockImplementation(
+        async () =>
+          new Promise<void>((resolve) => {
+            finishHandler = resolve;
+          }),
+      );
+
+      const execution = jobExecutor.execute(job);
+      await vi.waitFor(() => expect(handler).toHaveBeenCalled());
+      jobExecutor.stop();
+      finishHandler();
+      await execution;
+
+      expect(schedulesRepositoryMock.removeExecution).not.toHaveBeenCalled();
+    });
+
+    it('decrements the counter for executions started after the executor was stopped', async () => {
+      jobExecutor.stop();
+
+      await jobExecutor.execute(job);
+      await jobExecutor.execute(job);
+
+      expect(schedulesRepositoryMock.removeExecution).toHaveBeenCalledTimes(2);
+    });
+
+    it('decrements the counter even if the execution info cannot be written', async () => {
+      const error = new Error('database unavailable');
+      jobRepositoryMock.updateJob.mockRejectedValue(error);
+
+      await expect(jobExecutor.execute(job)).rejects.toThrow(error);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(schedulesRepositoryMock.removeExecution).toHaveBeenCalledTimes(1);
+      expect(schedulesRepositoryMock.removeExecution).toHaveBeenCalledWith(
+        job.name,
+      );
+    });
   });
 });

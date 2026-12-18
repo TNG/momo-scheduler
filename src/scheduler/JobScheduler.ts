@@ -126,6 +126,7 @@ export class JobScheduler {
     if (this.restartTimeout) {
       this.logger.debug('clear restart timeout', { name: this.jobName });
       clearTimeout(this.restartTimeout);
+      this.restartTimeout = undefined;
     }
 
     if (this.executableSchedule) {
@@ -153,7 +154,7 @@ export class JobScheduler {
         };
       }
 
-      return this.jobExecutor.execute(jobEntity, parameters);
+      return await this.jobExecutor.execute(jobEntity, parameters);
     } catch (e) {
       this.handleUnexpectedError(e);
       return {
