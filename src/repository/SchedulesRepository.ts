@@ -47,25 +47,6 @@ export class SchedulesRepository extends Repository<ScheduleEntity> {
   }
 
   /**
-   * Checks the state of the schedule represented by this repository.
-   *
-   * @param threshold a schedule older than (i.e. timestamp below) the threshold is considered dead and will be replaced
-   * @returns the schedule's state
-   */
-  private async isActiveSchedule(threshold: number): Promise<boolean> {
-    const activeSchedule = await this.collection.findOne({ name: this.name });
-
-    if (
-      activeSchedule === null ||
-      activeSchedule.scheduleId === this.scheduleId
-    ) {
-      return true;
-    }
-
-    return activeSchedule.lastAlive < threshold; // if activeSchedule is too old, take over and make this one active
-  }
-
-  /**
    * Tries to set this instance as active schedule of this name.
    *
    * There are 4 possible cases:
@@ -84,8 +65,13 @@ export class SchedulesRepository extends Repository<ScheduleEntity> {
     const now = DateTime.now().toMillis();
     const threshold = now - this.deadScheduleThreshold;
 
-    const active = await this.isActiveSchedule(now);
-    if (!active) {
+    const currentSchedule = await this.collection.findOne({ name: this.name });
+    const isOwnSchedule = currentSchedule?.scheduleId === this.scheduleId;
+    if (
+      currentSchedule !== null &&
+      !isOwnSchedule &&
+      currentSchedule.lastAlive >= threshold
+    ) {
       this.logger?.debug('This schedule is not active', this.getLogData());
       return false;
     }
@@ -95,6 +81,11 @@ export class SchedulesRepository extends Repository<ScheduleEntity> {
       scheduleId: this.scheduleId,
       lastAlive: now,
     };
+    // Executions of another (dead) schedule are cleared. Our own executions are kept, even if our last ping is older
+    // than the threshold: those jobs may still be running and will decrement their counters when they finish.
+    if (!isOwnSchedule) {
+      updatedSchedule.executions = {};
+    }
 
     const deadScheduleFilter: Filter<ScheduleEntity> = {
       name: this.name,
@@ -104,18 +95,9 @@ export class SchedulesRepository extends Repository<ScheduleEntity> {
       scheduleId: this.scheduleId,
     };
 
-    // clear executions of a dead schedule
-    const thisAliveSchedule = await this.collection.findOne({
-      ...thisScheduleFilter,
-      lastAlive: { $gte: threshold },
-    });
-    if (!thisAliveSchedule) {
-      updatedSchedule.executions = {};
-    }
-
     try {
       await this.collection.updateOne(
-        // we already checked with isActiveSchedule that this instance should be the active one, but to prevent
+        // we already checked above that this instance should be the active one, but to prevent
         // concurrent modification, we use a filter to ensure that we only overwrite a dead schedule or ping this schedule
         { $or: [deadScheduleFilter, thisScheduleFilter] },
         { $set: updatedSchedule },
@@ -157,9 +139,12 @@ export class SchedulesRepository extends Repository<ScheduleEntity> {
   async removeJob(jobName: string): Promise<void> {
     const schedulesEntity = await this.findOne({ scheduleId: this.scheduleId });
     if (!schedulesEntity) {
-      throw new Error(
-        `schedulesEntity not found for scheduleId=${this.scheduleId}`,
-      );
+      // this schedule is not (or no longer) active, so there are no executions to clean up
+      this.logger?.debug('no active schedule to remove job from', {
+        ...this.getLogData(),
+        jobName,
+      });
+      return;
     }
 
     const executions = schedulesEntity.executions;

@@ -93,7 +93,15 @@ describe('SchedulesRepository', () => {
       const active = await anotherSchedulesRepository.setActiveSchedule();
       await anotherInstance.disconnect();
 
-      expect(debug).toHaveBeenCalled();
+      // the alive schedule is detected before attempting to write (no duplicate key error)
+      expect(debug).toHaveBeenCalledWith(
+        'This schedule is not active',
+        anotherSchedulesRepository.getLogData(),
+      );
+      expect(debug).not.toHaveBeenCalledWith(
+        'Cannot set active schedule - another schedule with this name is already active',
+        expect.anything(),
+      );
       expect(active).toEqual(false);
 
       const schedules = await schedulesRepository.find({ name: scheduleName });
@@ -181,17 +189,18 @@ describe('SchedulesRepository', () => {
       expect(scheduleEntityAfterPing?.executions).toEqual({ [name]: 1 });
     });
 
-    it('removes executions if schedule replaces a dead schedule', async () => {
+    it('keeps executions if its own schedule was not pinged in time but not replaced', async () => {
       await schedulesRepository.setActiveSchedule();
       await schedulesRepository.addExecution(name, 0);
 
       await sleep(2 * pingInterval + 10);
-      await schedulesRepository.setActiveSchedule();
+      const active = await schedulesRepository.setActiveSchedule();
 
+      expect(active).toBe(true);
       const scheduleEntityAfterPing = await schedulesRepository.findOne({
         name: scheduleName,
       });
-      expect(scheduleEntityAfterPing?.executions).toEqual({});
+      expect(scheduleEntityAfterPing?.executions).toEqual({ [name]: 1 });
     });
 
     it('removes executions if schedule replaces a dead schedule with different id', async () => {
@@ -222,6 +231,26 @@ describe('SchedulesRepository', () => {
     beforeEach(async () => schedulesRepository.setActiveSchedule());
 
     describe('removeJob', () => {
+      it('does nothing if this schedule is not active', async () => {
+        await schedulesRepository.addExecution(name, 0);
+        const otherConnection = await Connection.create(
+          { url: mongo.getUri() },
+          pingInterval,
+          'other schedule',
+          scheduleName,
+        );
+
+        await expect(
+          otherConnection.getSchedulesRepository().removeJob(name),
+        ).resolves.toBeUndefined();
+        await otherConnection.disconnect();
+
+        const schedulesEntity = await schedulesRepository.findOne({
+          scheduleId,
+        });
+        expect(schedulesEntity?.executions).toEqual({ [name]: 1 });
+      });
+
       it('can remove a job', async () => {
         await schedulesRepository.addExecution(name, 0);
 
