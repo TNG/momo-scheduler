@@ -155,18 +155,11 @@ export class SchedulesRepository extends Repository<ScheduleEntity> {
   }
 
   async removeJob(jobName: string): Promise<void> {
-    const schedulesEntity = await this.findOne({ scheduleId: this.scheduleId });
-    if (!schedulesEntity) {
-      throw new Error(
-        `schedulesEntity not found for scheduleId=${this.scheduleId}`,
-      );
-    }
-
-    const executions = schedulesEntity.executions;
-    delete executions[jobName];
-    await this.updateOne(
+    // a single atomic update, so that concurrent changes to the executions of other jobs are not overwritten;
+    // does nothing if this schedule is not (or no longer) active
+    await this.collection.updateOne(
       { scheduleId: this.scheduleId },
-      { $set: { executions } },
+      { $unset: { [`executions.${jobName}`]: '' } },
     );
   }
 
