@@ -27,5 +27,12 @@ export function error(
   data?: MomoEventData,
   error?: unknown,
 ): void {
+  if (this.listenerCount('error') === 0) {
+    console.error(
+      `[momo] ${type}: ${message}`,
+      ...[data, error].filter((arg) => arg !== undefined),
+    );
+    return;
+  }
   this.emit('error', { message, type, data, error });
 }

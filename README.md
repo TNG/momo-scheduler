@@ -197,7 +197,8 @@ database.
 ### Reacting to events
 
 The MongoSchedule is an EventEmitter, emitting `'debug'` and `'error'` events.
-You can define callbacks to handle them:
+You can define callbacks to handle them.
+Listening is optional: if no `'error'` listener is registered, momo prints errors with `console.error` instead.
 
 ```typescript
 mongoSchedule.on('error', ({ error, data, message, type }: MomoErrorEvent) => {

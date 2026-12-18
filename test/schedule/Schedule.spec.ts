@@ -1,9 +1,18 @@
 import { ObjectId } from 'mongodb';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
 
 import {
   ExecutionStatus,
+  MomoErrorType,
   type MomoEvent,
   type MomoJob,
   type MomoOptions,
@@ -201,5 +210,74 @@ describe('Schedule', () => {
     await mongoSchedule.define(momoJob);
 
     expect(mongoSchedule.count()).toBe(1);
+  });
+
+  describe('without error listener', () => {
+    let consoleError: MockInstance<typeof console.error>;
+
+    beforeEach(() => {
+      mongoSchedule.removeAllListeners('error');
+      consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      consoleError.mockRestore();
+    });
+
+    it('reports a failing job on the console instead of throwing', async () => {
+      const error = new Error('job failed');
+      await mongoSchedule.define({
+        ...momoJob,
+        handler: () => {
+          throw error;
+        },
+      });
+      jobRepositoryMock.findOne
+        .calledWith(matchObject({ name: momoJob.name }))
+        .mockResolvedValue(entityWithId);
+      schedulesRepositoryMock.addExecution
+        .calledWith(momoJob.name, 0)
+        .mockResolvedValue({ added: true, running: 0 });
+
+      const result = await mongoSchedule.run(momoJob.name);
+
+      expect(result).toEqual({
+        status: ExecutionStatus.failed,
+        handlerResult: error.message,
+      });
+      expect(consoleError).toHaveBeenCalledWith(
+        `[momo] ${MomoErrorType.executeJob}: job failed`,
+        { name: momoJob.name },
+        error,
+      );
+    });
+
+    it('returns false for an invalid job and reports it on the console', async () => {
+      const defined = await mongoSchedule.define({
+        ...momoJob,
+        schedule: { interval: 'not an interval' },
+      });
+
+      expect(defined).toBe(false);
+      expect(consoleError).toHaveBeenCalledWith(
+        `[momo] ${MomoErrorType.defineJob}: job cannot be defined`,
+        expect.anything(),
+        expect.any(Error),
+      );
+    });
+
+    it('starts without throwing when the database is unavailable and reports it on the console', async () => {
+      const error = new Error('database unavailable');
+      schedulesRepositoryMock.setActiveSchedule.mockRejectedValueOnce(error);
+
+      await expect(mongoSchedule.start()).resolves.toBeUndefined();
+
+      expect(consoleError.mock.calls).toContainEqual(
+        expect.arrayContaining([
+          `[momo] ${MomoErrorType.internal}: Pinging or cleaning the Schedules repository failed`,
+          error,
+        ]),
+      );
+    });
   });
 });
