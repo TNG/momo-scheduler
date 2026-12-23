@@ -222,6 +222,26 @@ describe('SchedulesRepository', () => {
     beforeEach(async () => schedulesRepository.setActiveSchedule());
 
     describe('removeJob', () => {
+      it('does nothing if this schedule is not active', async () => {
+        await schedulesRepository.addExecution(name, 0);
+        const otherConnection = await Connection.create(
+          { url: mongo.getUri() },
+          pingInterval,
+          'other schedule',
+          scheduleName,
+        );
+
+        await expect(
+          otherConnection.getSchedulesRepository().removeJob(name),
+        ).resolves.toBeUndefined();
+        await otherConnection.disconnect();
+
+        const schedulesEntity = await schedulesRepository.findOne({
+          scheduleId,
+        });
+        expect(schedulesEntity?.executions).toEqual({ [name]: 1 });
+      });
+
       it('can remove a job', async () => {
         await schedulesRepository.addExecution(name, 0);
 
