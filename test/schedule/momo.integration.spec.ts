@@ -1065,5 +1065,49 @@ describe('Momo', () => {
         Date.now() - pingIntervalMs - 100,
       );
     });
+
+    it('stops jobs when another instance takes over and restarts them when it becomes active again', async () => {
+      // collect only errors of this test's schedule: a job of the previous test may still finish after its schedule
+      // was disconnected and report an error to the shared receivedError
+      const errors: MomoErrorEvent[] = [];
+      mongoSchedule.on('error', (error) => errors.push(error));
+      const quickJobHandler = createTestJobHandler(10);
+      await mongoSchedule.define(
+        createTestIntervalJob(quickJobHandler, {
+          interval: 100,
+          firstRunAfter: 0,
+        }),
+      );
+      await mongoSchedule.start();
+      await waitFor(() => expect(quickJobHandler.count).toBeGreaterThan(0));
+      expect(mongoSchedule.count(true)).toBe(1);
+
+      // another instance takes over and stays alive
+      await schedulesRepository.updateOne(
+        { name: scheduleName },
+        {
+          $set: {
+            scheduleId: 'other instance',
+            lastAlive: Date.now() + 60_000,
+            executions: {},
+          },
+        },
+      );
+      await waitFor(() => expect(mongoSchedule.count(true)).toBe(0));
+      const countAfterTakeover = quickJobHandler.count;
+      await sleep(3 * pingIntervalMs);
+      expect(quickJobHandler.count).toBe(countAfterTakeover);
+
+      // the other instance dies, this one takes over again
+      await schedulesRepository.updateOne(
+        { name: scheduleName },
+        { $set: { lastAlive: 0 } },
+      );
+      await waitFor(() => expect(mongoSchedule.count(true)).toBe(1));
+      await waitFor(() =>
+        expect(quickJobHandler.count).toBeGreaterThan(countAfterTakeover),
+      );
+      expect(errors).toEqual([]);
+    });
   });
 });

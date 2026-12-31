@@ -79,6 +79,7 @@ export class MongoSchedule extends Schedule {
       this.logger,
       pingIntervalMs,
       this.startAllJobs.bind(this),
+      this.stopAllJobs.bind(this),
       maxPingAttempts,
       retryIntervalMs,
     );
@@ -118,8 +119,8 @@ export class MongoSchedule extends Schedule {
    * Cancels all jobs on the schedule and disconnects the database.
    */
   public async disconnect(): Promise<void> {
-    await this.cancel();
     await this.schedulePing.stop();
+    await this.cancel();
     await this.disconnectFct();
   }
 
@@ -128,13 +129,26 @@ export class MongoSchedule extends Schedule {
    *
    * Updates made to the jobs after starting the scheduler are picked up
    * automatically from the database, EXCEPT for changes to schedule.
-   * Start the scheduler again to change a job's schedule.
+   * Start the scheduler again to change a job's schedule, to pick up newly defined jobs,
+   * or to restart jobs after stop().
+   *
+   * If this schedule loses its active state (because another instance took over), all jobs are stopped
+   * and restarted automatically as soon as this schedule becomes active again.
    *
    * @throws if the database throws
    */
   public async start(): Promise<void> {
     this.logger.debug('starting the schedule', { jobCount: this.count() });
     return this.schedulePing.start();
+  }
+
+  /**
+   * Stops all scheduled jobs without removing them from neither the schedule nor the database.
+   * Jobs stay stopped, even if this schedule loses and regains its active state, until start() is called again.
+   */
+  public override async stop(): Promise<void> {
+    this.schedulePing.jobsStoppedManually();
+    await super.stop();
   }
 
   public id(): string {

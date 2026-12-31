@@ -128,9 +128,9 @@ export class Schedule extends LogEmitter {
       return jobScheduler.executeOnce(parameters);
     }
 
-    return new Promise((resolve) =>
+    return new Promise((resolve, reject) =>
       setSafeTimeout(
-        async () => resolve(await jobScheduler.executeOnce()),
+        async () => jobScheduler.executeOnce(parameters).then(resolve, reject),
         delay,
         this.logger,
         'Single execution failed',
@@ -143,6 +143,10 @@ export class Schedule extends LogEmitter {
    * Jobs can be started again using start().
    */
   public async stop(): Promise<void> {
+    await this.stopAllJobs();
+  }
+
+  protected async stopAllJobs(): Promise<void> {
     this.logger.debug('stop all jobs', { count: this.count() });
     try {
       await Promise.all(

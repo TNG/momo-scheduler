@@ -89,6 +89,34 @@ describe('Schedule', () => {
     expect(defined).toBe(true);
   });
 
+  it('restarts jobs when started again after stop', async () => {
+    await mongoSchedule.define(momoJob);
+    jobRepositoryMock.findOne
+      .calledWith(matchObject({ name: momoJob.name }))
+      .mockResolvedValue(entityWithId);
+
+    await mongoSchedule.start();
+    expect(mongoSchedule.count(true)).toBe(1);
+
+    await mongoSchedule.stop();
+    expect(mongoSchedule.count(true)).toBe(0);
+
+    await mongoSchedule.start();
+    expect(mongoSchedule.count(true)).toBe(1);
+  });
+
+  it('starts newly defined jobs when started again', async () => {
+    await mongoSchedule.start();
+    await mongoSchedule.define(momoJob);
+    jobRepositoryMock.findOne
+      .calledWith(matchObject({ name: momoJob.name }))
+      .mockResolvedValue(entityWithId);
+    expect(mongoSchedule.count(true)).toBe(0);
+
+    await mongoSchedule.start();
+    expect(mongoSchedule.count(true)).toBe(1);
+  });
+
   describe('run', () => {
     it('runs a job once', async () => {
       await mongoSchedule.define(momoJob);
@@ -132,6 +160,29 @@ describe('Schedule', () => {
         handlerResult: 'finished',
       });
       expect(momoJob.handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes parameters to a job run once after delay', async () => {
+      await mongoSchedule.define(momoJob);
+
+      jobRepositoryMock.findOne
+        .calledWith(matchObject({ name: momoJob.name }))
+        .mockResolvedValue(entityWithId);
+      schedulesRepositoryMock.addExecution
+        .calledWith(momoJob.name, 0)
+        .mockResolvedValue({
+          added: true,
+          running: 0,
+        });
+      const parameters = { foo: 'bar' };
+
+      const result = await mongoSchedule.run(momoJob.name, parameters, 10);
+
+      expect(result).toEqual({
+        status: ExecutionStatus.finished,
+        handlerResult: 'finished',
+      });
+      expect(momoJob.handler).toHaveBeenCalledWith(parameters);
     });
 
     it('runs a "never" job once', async () => {
